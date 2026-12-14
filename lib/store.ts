@@ -45,10 +45,11 @@ export function useTrips() {
     catch { alert("Brak miejsca w pamięci telefonu – usuń część załączników."); }
   };
   useEffect(() => {
-    try { setTrips(JSON.parse(localStorage.getItem(KEY) || "[]")); } catch {}
+    try { setTrips(JSON.parse(localStorage.getItem(KEY) || "[]")); } catch { try { const r = localStorage.getItem(KEY); if (r) localStorage.setItem(KEY + ".bak", r); } catch {} }
     ok.current = true; setReady(true);
-    addEventListener("pagehide", write);
-    return () => removeEventListener("pagehide", write);
+    const vis = () => { if (document.visibilityState === "hidden") write(); };
+    addEventListener("pagehide", write); document.addEventListener("visibilitychange", vis);
+    return () => { removeEventListener("pagehide", write); document.removeEventListener("visibilitychange", vis); };
   }, []);
   useEffect(() => { if (!ready) return; const id = setTimeout(write, 250); return () => clearTimeout(id); }, [trips, ready]);
   return { trips, setTrips, ready };

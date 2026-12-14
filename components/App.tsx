@@ -17,6 +17,19 @@ function useHash() {
   return h;
 }
 
+const DK = "myticket.draft";
+type Stored = { mode: "new" | "edit"; trip: Trip };
+const mkBlank = (): Trip => ({ id: uid(), legs: [emptyLeg()], notes: "", files: [] });
+
+async function compress(f: File): Promise<string> {
+  const bmp = await createImageBitmap(f, { imageOrientation: "from-image" });
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.82);
+}
+
 function Qr({ text }: { text: string }) {
   const [src, setSrc] = useState("");
   useEffect(() => { QRCode.toDataURL(text, { margin: 1, width: 360 }).then(setSrc).catch(() => setSrc("")); }, [text]);
@@ -146,28 +159,35 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return <label className="fld"><span>{label}</span>{children}</label>;
 }
 
-function Form({ initial, isNew, used, onSave }: { initial: Trip; isNew: boolean; used: string[]; onSave: (t: Trip) => void }) {
+function Form({ initial, isNew, used, restored, onSave, onDraft, onCancel, onReset }: {
+  initial: Trip; isNew: boolean; used: string[]; restored: boolean;
+  onSave: (t: Trip) => void; onDraft: (t: Trip) => void; onCancel: () => void; onReset: () => void;
+}) {
+  const [wasRestored] = useState(restored);
   const [t, setT] = useState<Trip>(initial);
   const [err, setErr] = useState("");
-  const start = useRef(JSON.stringify(initial.legs) + initial.files.length);
-  const dirty = JSON.stringify(t.legs) + t.files.length !== start.current;
+  const firstRun = useRef(true);
   useEffect(() => {
-    if (!dirty) return;
-    const f = (e: BeforeUnloadEvent) => e.preventDefault();
-    addEventListener("beforeunload", f); return () => removeEventListener("beforeunload", f);
-  }, [dirty]);
+    if (firstRun.current) { firstRun.current = false; return; }
+    const id = setTimeout(() => onDraft(t), 300);
+    return () => clearTimeout(id);
+  }, [t]);
   const set = (i: number, k: keyof Leg, v: string) =>
     setT((p) => ({ ...p, legs: p.legs.map((l, j) => (j === i ? { ...l, [k]: v, ...(k === "dep" && !l.arr ? { arr: v } : {}) } : l)) }));
   const addLeg = () => setT((p) => { const pr = p.legs[p.legs.length - 1]; return { ...p, legs: [...p.legs, { ...emptyLeg(pr), dep: pr.arr, arr: pr.arr }] }; });
-  const onFiles = (fl: FileList | null) => {
-    Array.from(fl ?? []).forEach((f) => {
-      if (f.size > 1.5e6) { setErr(`${f.name} jest za duży (max 1,5\u00A0MB).`); return; }
-      const r = new FileReader();
-      r.onload = () => setT((p) => ({ ...p, files: [...p.files, { name: f.name, type: f.type, data: String(r.result) }] }));
-      r.readAsDataURL(f);
-    });
+  const onFiles = async (el: HTMLInputElement) => {
+    const files = Array.from(el.files ?? []); el.value = "";
+    for (const f of files) {
+      try {
+        let data: string, name = f.name, type = f.type;
+        if (f.type.startsWith("image/")) { data = await compress(f); type = "image/jpeg"; name = name.replace(/\.\w+$/, "") + ".jpg"; }
+        else if (f.size > 1.5e6) { setErr(`${f.name} jest za duży (PDF max 1,5\u00A0MB).`); continue; }
+        else data = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsDataURL(f); });
+        setT((p) => ({ ...p, files: [...p.files, { name, type, data }] })); setErr("");
+      } catch { setErr(`Nie udało się wczytać pliku ${f.name}.`); }
+    }
   };
-  const fail = (msg: string, field: string) => { setErr(msg); setTimeout(() => (document.querySelector(`[name="${field}"]`) as HTMLElement | null)?.focus(), 0); };
+  const fail = (msg: string, field: string) => { setErr(msg); setTimeout(() => (document.querySelector(`[name="${field}"]`) as HTMLElement | null)?.focus(), 60); };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     for (const [i, l] of t.legs.entries()) {
@@ -184,8 +204,9 @@ function Form({ initial, isNew, used, onSave }: { initial: Trip; isNew: boolean;
   const more = !isNew || initial.legs.some((l) => l.platform || l.ticket);
   return (
     <form onSubmit={submit} noValidate>
-      <a className="back" href={isNew ? "#/" : `#/t/${t.id}`}>← Anuluj</a>
+      <a className="back" href={isNew ? "#/" : `#/t/${t.id}`} onClick={onCancel}>← Anuluj</a>
       <h1 className="formTitle">{isNew ? "Nowa podróż" : "Edytuj podróż"}</h1>
+      {wasRestored && <p className="note" role="status">Przywrócono niezapisany formularz. <button type="button" className="link" onClick={onReset}>Zacznij od nowa</button></p>}
       <datalist id="stations">{used.map((s) => <option key={s} value={s} />)}</datalist>
       {t.legs.map((l, i) => (
         <fieldset className="panel" key={l.id}>
@@ -219,7 +240,7 @@ function Form({ initial, isNew, used, onSave }: { initial: Trip; isNew: boolean;
       <details className="panel" open={t.files.length > 0 || undefined}>
         <summary>Oryginalny bilet (zdjęcie lub PDF)</summary>
         <label className="sr" htmlFor="files">Dodaj plik biletu</label>
-        <input id="files" name="files" type="file" accept="image/*,application/pdf" multiple onChange={(e) => onFiles(e.target.files)} />
+        <input id="files" name="files" type="file" accept="image/*,application/pdf" multiple onChange={(e) => onFiles(e.target)} />
         {t.files.map((f, i) => (
           <p className="file" key={i}>{f.name} <button type="button" className="link" onClick={() => setT({ ...t, files: t.files.filter((_, j) => j !== i) })}>usuń</button></p>
         ))}
@@ -230,16 +251,41 @@ function Form({ initial, isNew, used, onSave }: { initial: Trip; isNew: boolean;
   );
 }
 
+function Row({ t, now }: { t: Trip; now: number }) {
+  return (
+    <a className="row" href={`#/t/${t.id}`}>
+      <span><strong>{tripTitle(t)}</strong><span className="tmeta">{dayOf(tripStart(t))} · {hm(tripStart(t))}–{hm(tripEnd(t))} · {t.legs.map((l) => l.carrier).join("+")}</span></span>
+      {tripEnd(t) > now && <b className="chip">{now >= tripStart(t) ? "w drodze" : until(tripStart(t), now)}</b>}
+    </a>
+  );
+}
+
+const cleanImport = (d: unknown): Trip[] | null => {
+  if (!Array.isArray(d)) return null;
+  const out: Trip[] = [];
+  for (const t of d as Trip[]) {
+    if (!t || typeof t.id !== "string" || !Array.isArray(t.legs) || !t.legs.length) return null;
+    const legs = t.legs.map((l) => ({ ...emptyLeg(), ...l, delay: Number(l.delay) || 0 }));
+    if (legs.some((l) => !l.from || !l.to || isNaN(ms(l.dep)) || isNaN(ms(l.arr)))) return null;
+    out.push({ id: t.id, legs, notes: t.notes ?? "", files: Array.isArray(t.files) ? t.files : [] });
+  }
+  return out;
+};
+
 export default function App() {
   const { trips, setTrips, ready } = useTrips();
   const hash = useHash();
   const [now, setNow] = useState(Date.now());
   const [draft, setDraft] = useState<Trip | null>(null);
+  const [blank, setBlank] = useState<Trip>(mkBlank);
+  const [stored, setStored] = useState<Stored | null>(null);
+  const [formKey, setFormKey] = useState(0);
   const [undo, setUndo] = useState<Trip | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const first = useRef(true);
 
   useEffect(() => {
+    try { const d = localStorage.getItem(DK); if (d) setStored(JSON.parse(d)); } catch {}
     const tick = () => setNow(Date.now());
     const id = setInterval(tick, 30000);
     document.addEventListener("visibilitychange", tick);
@@ -259,6 +305,18 @@ export default function App() {
   const [, route, id] = hash.split("/");
   const cur = trips.find((t) => t.id === id);
 
+  const clearDraft = () => {
+    try { localStorage.removeItem(DK); } catch {}
+    setStored(null); setDraft(null); setBlank(mkBlank()); setFormKey((k) => k + 1);
+  };
+  const writeDraft = (mode: "new" | "edit", trip: Trip) => {
+    const v: Stored = { mode, trip };
+    try { localStorage.setItem(DK, JSON.stringify(v)); }
+    catch { try { localStorage.setItem(DK, JSON.stringify({ mode, trip: { ...trip, files: [] } })); } catch {} }
+    setStored(v);
+  };
+  const startDraft = (t: Trip) => { clearDraft(); setDraft(t); go("/new"); };
+
   const remove = (t: Trip) => {
     setTrips((p) => p.filter((x) => x.id !== t.id)); setUndo(t); go("/");
     clearTimeout(timer.current); timer.current = setTimeout(() => setUndo(null), 7000);
@@ -267,20 +325,27 @@ export default function App() {
   const dup = (t: Trip, v: string) => {
     const base = Date.parse(t.legs[0].dep.slice(0, 10) + "T00:00:00Z"), dd = Math.round((Date.parse(v + "T00:00:00Z") - base) / 864e5);
     const sh = (s: string) => { const d = new Date(s.slice(0, 10) + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + dd); return d.toISOString().slice(0, 10) + s.slice(10); };
-    setDraft({ ...t, id: uid(), files: [], legs: t.legs.map((l) => ({ ...l, id: uid(), delay: 0, ticket: "", dep: sh(l.dep), arr: sh(l.arr) })) }); go("/new");
+    startDraft({ ...t, id: uid(), files: [], legs: t.legs.map((l) => ({ ...l, id: uid(), delay: 0, ticket: "", dep: sh(l.dep), arr: sh(l.arr) })) });
   };
-  const back = (t: Trip) => {
-    setDraft({ id: uid(), notes: "", files: [], legs: [...t.legs].reverse().map((l) => ({ ...emptyLeg(), carrier: l.carrier, from: l.to, to: l.from })) }); go("/new");
-  };
+  const back = (t: Trip) =>
+    startDraft({ id: uid(), notes: "", files: [], legs: [...t.legs].reverse().map((l) => ({ ...emptyLeg(), carrier: l.carrier, from: l.to, to: l.from })) });
   const backup = () => download("myticket-kopia.json", "application/json", JSON.stringify(trips));
-  const restoreFile = (f?: File) => f?.text().then((s) => { try { const d = JSON.parse(s); if (Array.isArray(d)) setTrips(d); } catch { alert("Nieprawidłowy plik."); } });
+  const restoreFile = (f?: File) => f?.text().then((s) => {
+    try { const d = cleanImport(JSON.parse(s)); if (d) setTrips(d); else alert("Plik nie wygląda na kopię MyTicket."); } catch { alert("Nieprawidłowy plik."); }
+  });
 
   let body: React.ReactNode = null;
   if (ready) {
     if (route === "new" || (route === "edit" && cur)) {
-      const initial = route === "edit" ? cur! : draft ?? { id: uid(), legs: [emptyLeg()], notes: "", files: [] };
-      body = <Form key={initial.id} initial={initial} isNew={route === "new"} used={used}
-        onSave={(t) => { save(t); setDraft(null); go(`/t/${t.id}`); }} />;
+      let initial: Trip, restored = false;
+      if (route === "edit") {
+        if (stored?.mode === "edit" && stored.trip.id === cur!.id) { initial = stored.trip; restored = true; } else initial = cur!;
+      } else if (draft) initial = draft;
+      else if (stored?.mode === "new") { initial = stored.trip; restored = true; }
+      else initial = blank;
+      body = <Form key={`${initial.id}-${formKey}`} initial={initial} isNew={route === "new"} used={used} restored={restored}
+        onDraft={(t) => writeDraft(route === "edit" ? "edit" : "new", t)} onCancel={clearDraft} onReset={clearDraft}
+        onSave={(t) => { save(t); clearDraft(); go(`/t/${t.id}`); }} />;
     } else if (route === "t" && cur) {
       body = <TripPage trip={cur} now={now} update={save} onDelete={() => remove(cur)} onDup={(v) => dup(cur, v)} onReturn={() => back(cur)} />;
     } else if (!upcoming.length && !past.length) {
@@ -294,12 +359,6 @@ export default function App() {
     } else {
       const nx = upcoming[0];
       const ai = nx ? Math.max(0, nx.legs.findIndex((l) => effArr(l) > now)) : 0;
-      const Row = ({ t }: { t: Trip }) => (
-        <a className="row" href={`#/t/${t.id}`}>
-          <span><strong>{tripTitle(t)}</strong><span className="tmeta">{dayOf(tripStart(t))} · {hm(tripStart(t))}–{hm(tripEnd(t))} · {t.legs.map((l) => l.carrier).join("+")}</span></span>
-          {tripEnd(t) > now && <b className="chip">{now >= tripStart(t) ? "w drodze" : until(tripStart(t), now)}</b>}
-        </a>
-      );
       body = (
         <>
           {nx && (
@@ -308,13 +367,13 @@ export default function App() {
                 <span className="tmeta">Najbliższa podróż · {now >= tripStart(nx) ? "w drodze" : until(tripStart(nx), now)}</span>
                 <h1 id="nx">{tripTitle(nx)}</h1>
               </a>
-              <LegCard h="h2" leg={nx.legs[ai]} now={now} onDelay={(d) => save(setDelay(nx, ai, d))} />
+              <LegCard key={nx.legs[ai].id} h="h2" leg={nx.legs[ai]} now={now} onDelay={(d) => save(setDelay(nx, ai, d))} />
               {nx.legs[ai + 1] && <Transfer a={nx.legs[ai]} b={nx.legs[ai + 1]} />}
               {nx.legs[ai + 1] && <a className="more2" href={`#/t/${nx.id}`}>Cały plan: {nx.legs.length} pociągi</a>}
             </section>
           )}
-          {upcoming.length > 1 && <section><h2 className="sec">Kolejne</h2>{upcoming.slice(1).map((t) => <Row key={t.id} t={t} />)}</section>}
-          {past.length > 0 && <details className="panel"><summary>Zakończone ({past.length})</summary>{past.map((t) => <Row key={t.id} t={t} />)}</details>}
+          {upcoming.length > 1 && <section><h2 className="sec">Kolejne</h2>{upcoming.slice(1).map((t) => <Row key={t.id} t={t} now={now} />)}</section>}
+          {past.length > 0 && <details className="panel"><summary>Zakończone ({past.length})</summary>{past.map((t) => <Row key={t.id} t={t} now={now} />)}</details>}
           <div className="backup">
             <button type="button" className="link" onClick={backup}>Kopia zapasowa</button>
             <label className="link">Wczytaj kopię<input type="file" name="restore" accept="application/json" hidden onChange={(e) => restoreFile(e.target.files?.[0])} /></label>
