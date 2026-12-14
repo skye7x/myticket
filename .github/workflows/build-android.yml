@@ -12,61 +12,111 @@ permissions:
 
 jobs:
   release:
+    name: Build MyTicket Android
     runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: main
+    env:
+      ANDROID_COMPILE_SDK: '35'
+      ANDROID_BUILD_TOOLS: '35.0.0'
 
-      - name: Setup Node
+    steps:
+
+      # 1. Checkout source code (SHA-256 compatible)
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify Git
+        run: |
+          git --version
+          git rev-parse --show-object-format
+          git log -1 --oneline
+
+      # 2. Setup Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '22'
           cache: npm
 
+      # 3. Setup Java
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
+      # 4. Setup Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+        uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
+      # 5. Install required Android SDK packages
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
 
+      # 6. Verify Android SDK
       - name: Verify Android SDK
         run: |
-          sdkmanager --version
+          echo "ANDROID_HOME=$ANDROID_HOME"
           sdkmanager --list_installed
+          java -version
+          node --version
+          npm --version
 
+      # 7. Install npm dependencies
       - name: Install dependencies
         run: npm ci
 
+      # 8. Build Next.js
       - name: Build Next.js
         run: npm run build
 
-      - name: Sync Capacitor
+      # 9. Sync Capacitor
+      - name: Sync Capacitor Android
         run: npx cap sync android
 
-      - name: Build Android release
+      # 10. Build APK and AAB
+      - name: Build Android Release
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease bundleRelease
+          ./gradlew --no-daemon assembleRelease bundleRelease
 
-      - name: Upload release files
+      # 11. Verify generated files
+      - name: Verify release files
+        run: |
+          echo "Checking APK..."
+          ls -lh android/app/build/outputs/apk/release/
+
+          echo "Checking AAB..."
+          ls -lh android/app/build/outputs/bundle/release/
+
+      # 12. Upload build artifacts
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: MyTicket-Android-Release
           path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      # 13. Publish GitHub Release when a version tag is pushed
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: MyTicket ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab
