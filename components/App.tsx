@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
+import TrainArt from "./TrainArt";
+import pkg from "../package.json";
 import {
   CARRIERS, Leg, Trip, emptyLeg, uid, ms, effDep, effArr, hm, dayOf, dur, tripTitle, tripStart, tripEnd,
   until, useTrips, toIcs, shareText,
@@ -63,7 +65,7 @@ function LegCard({ leg, now, onDelay, h = "h2" }: { leg: Leg; now: number; onDel
   const pct = going ? Math.round(Math.min(100, ((now - d) / (a - d)) * 100)) : 0;
   const facts = [["Peron", leg.platform], ["Tor", leg.track], ["Wagon", leg.coach], ["Miejsce", leg.seat]].filter(([, v]) => v);
   return (
-    <article className={`leg${done ? " done" : ""}`} style={{ "--c": CARRIERS[leg.carrier] ?? CARRIERS.Inny } as React.CSSProperties}>
+    <article className={`tkt leg${done ? " done" : ""}`} style={{ "--c": CARRIERS[leg.carrier] ?? CARRIERS.Inny } as React.CSSProperties}>
       <div className="legHead">
         <span className="carrier">{leg.carrier}</span>
         <H className="trainName">{leg.train || "Pociąg"}</H>
@@ -75,11 +77,12 @@ function LegCard({ leg, now, onDelay, h = "h2" }: { leg: Leg; now: number; onDel
         <div className="stop right"><time dateTime={new Date(a).toISOString()}>{hm(a)}</time><span>{leg.to}</span></div>
       </div>
       {going && <div className="bar" role="progressbar" aria-label="Postęp przejazdu" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{ width: `${pct}%` }} /></div>}
+      <div className="tear" aria-hidden="true" />
       {facts.length > 0 && (
         <dl className="facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       )}
       <div className="legActions">
-        {leg.ticket && <button type="button" className="sm primary" aria-expanded={open} aria-controls={`t-${leg.id}`} onClick={() => setOpen(!open)}>{open ? "Ukryj bilet" : "Bilet"}</button>}
+        {leg.ticket && <button type="button" className="sm primary" aria-expanded={open} aria-controls={`t-${leg.id}`} onClick={() => setOpen(!open)}>{open ? "Ukryj bilet" : "Pokaż bilet"}</button>}
         {!done && (
           <div className="delay" role="group" aria-label="Opóźnienie pociągu">
             <button type="button" className="sm" aria-label="Zmniejsz opóźnienie o 5 minut" disabled={!leg.delay} onClick={() => onDelay(-5)}>−5</button>
@@ -91,6 +94,88 @@ function LegCard({ leg, now, onDelay, h = "h2" }: { leg: Leg; now: number; onDel
       </div>
       {open && <div className="ticket" id={`t-${leg.id}`}><Qr text={leg.ticket} /><p>{leg.ticket}</p></div>}
     </article>
+  );
+}
+
+/* Long-press helper: tap keeps its normal action, a ~450 ms hold fires `cb` instead. */
+function useHold(cb: () => void) {
+  const t = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const fired = useRef(false);
+  const start = useRef<[number, number]>([0, 0]);
+  const clear = () => clearTimeout(t.current);
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      fired.current = false; start.current = [e.clientX, e.clientY]; clear();
+      t.current = setTimeout(() => { fired.current = true; navigator.vibrate?.(12); cb(); }, 450);
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      if (Math.hypot(e.clientX - start.current[0], e.clientY - start.current[1]) > 10) clear();
+    },
+    onPointerUp: clear, onPointerCancel: clear, onPointerLeave: clear,
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    onClickCapture: (e: React.MouseEvent) => { if (fired.current) { e.preventDefault(); e.stopPropagation(); fired.current = false; } },
+  };
+}
+
+function activeLeg(t: Trip, now: number) { return Math.max(0, t.legs.findIndex((l) => effArr(l) > now)); }
+
+function Hero({ t, now, onMore }: { t: Trip; now: number; onMore: () => void }) {
+  const i = activeLeg(t, now), l = t.legs[i];
+  const d = effDep(l), a = effArr(l);
+  const going = now >= d;
+  const hold = useHold(onMore);
+  const facts = [["peron", l.platform], ["wagon", l.coach], ["miejsce", l.seat]].filter(([, v]) => v);
+  return (
+    <section className="tkt hero2" aria-labelledby="nx" style={{ "--c": CARRIERS[l.carrier] ?? CARRIERS.Inny } as React.CSSProperties}>
+      <a className="heroLink" href={`#/t/${t.id}`} {...hold}>
+        <div className="heroTop">
+          <div>
+            <span className="tmeta">{going ? "W drodze" : "Najbliższa podróż"}</span>
+            <p className="when">{going ? `do ${hm(a)}` : until(d, now)}{l.delay > 0 && <b className="late"> · +{l.delay}&nbsp;min</b>}</p>
+          </div>
+          <TrainArt carrier={l.carrier} />
+        </div>
+        <h1 id="nx" className="sr">{tripTitle(t)}</h1>
+        <div className="route">
+          <div className="stop"><time dateTime={new Date(d).toISOString()}>{hm(d)}</time><span>{l.from}</span></div>
+          <span className="mid" aria-hidden="true">→</span>
+          <div className="stop right"><time dateTime={new Date(a).toISOString()}>{hm(a)}</time><span>{l.to}</span></div>
+        </div>
+        <div className="tear" aria-hidden="true" />
+        <p className="stubLine">
+          <span className="carrier">{l.carrier}</span>
+          {l.train && <span className="stubTrain">{l.train}</span>}
+          {facts.length > 0 ? <span className="stubFacts">{facts.map(([k, v]) => <span key={k}>{k} <b>{v}</b></span>)}</span> : <span className="hint">przytrzymaj po szczegóły</span>}
+        </p>
+      </a>
+      <button type="button" className="dots" aria-label="Szczegóły i opóźnienie" onClick={onMore}><span aria-hidden="true">•••</span></button>
+    </section>
+  );
+}
+
+function Sheet({ t, now, onDelay, onClose }: { t: Trip; now: number; onDelay: (i: number, d: number) => void; onClose: () => void }) {
+  const i = activeLeg(t, now);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    addEventListener("keydown", k);
+    const prev = document.body.style.overflow; document.body.style.overflow = "hidden";
+    return () => { removeEventListener("keydown", k); document.body.style.overflow = prev; };
+  }, []);
+  return (
+    <div className="scrim" onClick={onClose}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={tripTitle(t)} tabIndex={-1} ref={ref} onClick={(e) => e.stopPropagation()}>
+        <span className="grab" aria-hidden="true" />
+        <p className="sheetTitle">{tripTitle(t)}<span className="tmeta"> · {dayOf(tripStart(t))}</span></p>
+        <LegCard h="h2" leg={t.legs[i]} now={now} onDelay={(d) => onDelay(i, d)} />
+        {t.legs[i + 1] && <Transfer a={t.legs[i]} b={t.legs[i + 1]} />}
+        <div className="sheetBtns">
+          <a className="btn" href={`#/t/${t.id}`} onClick={onClose}>{t.legs.length > 1 ? `Cała podróż (${t.legs.length} pociągi)` : "Otwórz podróż"}</a>
+          <button type="button" className="btn" onClick={onClose}>Zamknij</button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -110,9 +195,12 @@ function TripPage({ trip, now, update, onDelete, onDup, onReturn }: {
   return (
     <>
       <a className="back" href="#/">← Podróże</a>
-      <header className="hero">
-        <h1>{tripTitle(trip)}</h1>
-        <p className="sum">{dayOf(tripStart(trip))} · {summary(trip)}</p>
+      <header className="hero tripHead">
+        <div>
+          <h1>{tripTitle(trip)}</h1>
+          <p className="sum">{dayOf(tripStart(trip))} · {summary(trip)}</p>
+        </div>
+        <TrainArt carrier={trip.legs[0].carrier} />
       </header>
       <div className="timeline">
         {trip.legs.map((l, i) => (
@@ -251,11 +339,16 @@ function Form({ initial, isNew, used, restored, onSave, onDraft, onCancel, onRes
   );
 }
 
-function Row({ t, now }: { t: Trip; now: number }) {
+function Row({ t, now, onMore }: { t: Trip; now: number; onMore: () => void }) {
+  const hold = useHold(onMore);
+  const c = CARRIERS[t.legs[0].carrier] ?? CARRIERS.Inny;
   return (
-    <a className="row" href={`#/t/${t.id}`}>
-      <span><strong>{tripTitle(t)}</strong><span className="tmeta">{dayOf(tripStart(t))} · {hm(tripStart(t))}–{hm(tripEnd(t))} · {t.legs.map((l) => l.carrier).join("+")}</span></span>
-      {tripEnd(t) > now && <b className="chip">{now >= tripStart(t) ? "w drodze" : until(tripStart(t), now)}</b>}
+    <a className="tkt row" href={`#/t/${t.id}`} style={{ "--c": c } as React.CSSProperties} {...hold}>
+      <span className="rowMain"><strong>{tripTitle(t)}</strong><span className="tmeta">{dayOf(tripStart(t))} · {hm(tripStart(t))}–{hm(tripEnd(t))}</span></span>
+      <span className="rowSide">
+        <b className="carrier">{t.legs.map((l) => l.carrier).join("+")}</b>
+        {tripEnd(t) > now && <span className="tmeta">{now >= tripStart(t) ? "w drodze" : until(tripStart(t), now)}</span>}
+      </span>
     </a>
   );
 }
@@ -281,6 +374,7 @@ export default function App() {
   const [stored, setStored] = useState<Stored | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [undo, setUndo] = useState<Trip | null>(null);
+  const [sheet, setSheet] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const first = useRef(true);
 
@@ -294,7 +388,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
-    scrollTo(0, 0); document.getElementById("main")?.focus({ preventScroll: true });
+    setSheet(null); scrollTo(0, 0); document.getElementById("main")?.focus({ preventScroll: true });
   }, [hash]);
 
   const go = (p: string) => { location.hash = p; };
@@ -358,30 +452,23 @@ export default function App() {
       );
     } else {
       const nx = upcoming[0];
-      const ai = nx ? Math.max(0, nx.legs.findIndex((l) => effArr(l) > now)) : 0;
       body = (
         <>
-          {nx && (
-            <section aria-labelledby="nx">
-              <a className="nextTitle" href={`#/t/${nx.id}`}>
-                <span className="tmeta">Najbliższa podróż · {now >= tripStart(nx) ? "w drodze" : until(tripStart(nx), now)}</span>
-                <h1 id="nx">{tripTitle(nx)}</h1>
-              </a>
-              <LegCard key={nx.legs[ai].id} h="h2" leg={nx.legs[ai]} now={now} onDelay={(d) => save(setDelay(nx, ai, d))} />
-              {nx.legs[ai + 1] && <Transfer a={nx.legs[ai]} b={nx.legs[ai + 1]} />}
-              {nx.legs[ai + 1] && <a className="more2" href={`#/t/${nx.id}`}>Cały plan: {nx.legs.length} pociągi</a>}
-            </section>
-          )}
-          {upcoming.length > 1 && <section><h2 className="sec">Kolejne</h2>{upcoming.slice(1).map((t) => <Row key={t.id} t={t} now={now} />)}</section>}
-          {past.length > 0 && <details className="panel"><summary>Zakończone ({past.length})</summary>{past.map((t) => <Row key={t.id} t={t} now={now} />)}</details>}
-          <div className="backup">
-            <button type="button" className="link" onClick={backup}>Kopia zapasowa</button>
-            <label className="link">Wczytaj kopię<input type="file" name="restore" accept="application/json" hidden onChange={(e) => restoreFile(e.target.files?.[0])} /></label>
-          </div>
+          {nx && <Hero t={nx} now={now} onMore={() => setSheet(nx.id)} />}
+          {upcoming.length > 1 && <section><h2 className="sec">Kolejne</h2>{upcoming.slice(1).map((t) => <Row key={t.id} t={t} now={now} onMore={() => setSheet(t.id)} />)}</section>}
+          {past.length > 0 && <details className="panel"><summary>Zakończone ({past.length})</summary>{past.map((t) => <Row key={t.id} t={t} now={now} onMore={() => setSheet(t.id)} />)}</details>}
+          <details className="foot">
+            <summary>MyTicket v{pkg.version.replace(/\.0$/, "")}</summary>
+            <div className="backup">
+              <button type="button" className="link" onClick={backup}>Kopia zapasowa</button>
+              <label className="link">Wczytaj kopię<input type="file" name="restore" accept="application/json" hidden onChange={(e) => restoreFile(e.target.files?.[0])} /></label>
+            </div>
+          </details>
         </>
       );
     }
   }
+  const sheetTrip = sheet ? trips.find((t) => t.id === sheet) : undefined;
   return (
     <>
       <a className="skip" href="#main">Przejdź do treści</a>
@@ -390,6 +477,7 @@ export default function App() {
         {route !== "new" && route !== "edit" && <a className="sm primary" href="#/new">+ Dodaj</a>}
       </header>
       <main className="app" id="main" tabIndex={-1}>{body}</main>
+      {sheetTrip && <Sheet t={sheetTrip} now={now} onDelay={(i, d) => save(setDelay(sheetTrip, i, d))} onClose={() => setSheet(null)} />}
       <div className="toast" role="status" aria-live="polite">
         {undo && <><span>Usunięto podróż.</span><button type="button" onClick={restore}>Cofnij</button></>}
       </div>
